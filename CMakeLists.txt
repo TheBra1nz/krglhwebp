@@ -40,7 +40,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     if(BUILD_TESTING)
         enable_testing()
-        add_executable(check_plugin tests/check_plugin.cpp)
+        # MSVC emits references to import slots from the inline tp_stub.h helpers.
+        add_executable(check_plugin tests/check_plugin.cpp "${TPSTUB_DIR}/tp_stub.cpp")
         target_compile_features(check_plugin PRIVATE cxx_std_17)
         target_include_directories(check_plugin PRIVATE "${TPSTUB_DIR}")
         target_link_libraries(check_plugin PRIVATE shlwapi)
