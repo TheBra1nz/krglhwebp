@@ -1,0 +1,43 @@
+// Open this folder as a project with the x64-windows-win executable.
+function checkWebP(condition, message) {
+    if (!condition) throw new Exception("krglhwebp check failed: " + message);
+}
+
+var pluginName = "krglhwebp.dll";
+Plugins.link(pluginName);
+
+// This complete 28-byte lossless image fits in the first header read.
+var header = Bitmap.loadHeader("transparent.webp");
+checkWebP(header.width == 33 && header.height == 22 && header.has_alpha == 1,
+          "tiny image header");
+var tiny = new Bitmap("transparent.webp");
+checkWebP(tiny.getMaskPixel(32, 21) == 0, "tiny image alpha");
+
+var original = new Bitmap(2, 2, 32);
+var colors = [0xc50b63, 0x149fea, 0x384c71, 0xedca08];
+var alpha = [255, 127, 32, 240];
+for (var i = 0; i < 4; ++i) {
+    original.setPixel(i & 1, i >> 1, colors[i]);
+    original.setMaskPixel(i & 1, i >> 1, alpha[i]);
+}
+
+var output = System.dataPath + "krglhwebp-smoke-";
+original.save(output + "default.webp", "webp");
+var normal = new Bitmap(output + "default.webp");
+checkWebP(normal.width == 2 && normal.height == 2, "default save");
+
+var name = output + "lossless.webp";
+original.save(name, "webp", %[lossless: 1, exact: 1]);
+var restored = new Bitmap(name);
+for (var j = 0; j < 4; ++j) {
+    checkWebP(restored.getPixel(j & 1, j >> 1) == colors[j], "color at " + j);
+    checkWebP(restored.getMaskPixel(j & 1, j >> 1) == alpha[j], "alpha at " + j);
+}
+
+checkWebP(Plugins.unlink(pluginName), "unlink after saving");
+Plugins.link(pluginName);
+var reloaded = Bitmap.loadHeader(name);
+checkWebP(reloaded.width == 2 && reloaded.height == 2, "relink");
+checkWebP(Plugins.unlink(pluginName), "final unlink");
+System.inform("krglhwebp x64 checks passed.");
+System.exit(0);
