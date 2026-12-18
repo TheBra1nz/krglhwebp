@@ -2,10 +2,16 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <objidl.h>
 #include <webp/encode.h>
 #include <webp/decode.h>
+#include <climits>
+#include <cstddef>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -39,113 +45,69 @@ static const tjs_char *TVPReadWEBPHeader(IStream *src, std::vector<uint8_t> &dat
 
 void TVPLoadWEBP(void *formatdata, void *callbackdata, tTVPGraphicSizeCallback sizecallback, tTVPGraphicScanLineCallback scanlinecallback, tTVPMetaInfoPushCallback metainfopushcallback, IStream *src, tjs_int keyidx, tTVPGraphicLoadMode mode)
 {
-	const tjs_char *error;
+	WebPBitstreamFeatures features;
 	std::vector<uint8_t> headerdata;
-	int width, height;
-	tjs_uint8 *line0;
-	int size_pixel;
-	tjs_int pitch;
-	tjs_uint8 *outbuf;
-	tjs_int outbufpitch;
-	WebPIDecoder *idec;
-	tjs_uint8 *input;
-	VP8StatusCode status;
-
-	error = NULL;
-
-	ULONG read;
-	WebPDecoderConfig config;
-	if (WebPInitDecoderConfig(&config) == 0)
+	const tjs_char *error = TVPReadWEBPHeader(src, headerdata, &features);
+	if (error)
 	{
-		error = TJS_W("Error initializing decoder");
-		goto finish;
+		TVPThrowExceptionMessage(TJS_W("krglhwebp decode error: %1"), error);
+		return;
 	}
-	error = TVPReadWEBPHeader(src, headerdata, &config.input);
-	if (error != NULL)
-		goto finish;
-	width = config.input.width;
-	height = config.input.height;
-	sizecallback(callbackdata, width, height);
-	// Determine the buffer pitch...
-	line0 = (tjs_uint8 *)scanlinecallback(callbackdata, 0);
-	size_pixel = (glmNormal != mode) ? sizeof(tjs_uint8) : sizeof(tjs_uint32);
-	pitch = width * size_pixel;
-	// If we only have one line, we don't need pitch anyways
-	if (height > 1)
+
+	const int width = features.width;
+	const int height = features.height;
+	const size_t rowbytes = size_t(width) * sizeof(tjs_uint32);
+	const bool grayscale = mode == glmGrayscale || mode == glmPalettized;
+	WEBP_CSP_MODE colorspace = MODE_BGRA;
+#ifdef KRGLHWEBP_HAS_RGBA
+	// The WIN variant can also request GPU-native RGBA.
+	if (mode == glmNormalRGBA)
+		colorspace = MODE_RGBA;
+#endif
+	sizecallback(callbackdata, static_cast<tjs_uint>(width), static_cast<tjs_uint>(height));
+
+	// WIN bitmaps have a signed pitch. Keep the pointer difference wide until
+	// we know it fits libwebp's int stride. Mask loads reuse a single row.
+	uint8_t *output = nullptr;
+	int stride = 0;
+	size_t capacity = 0;
+	if (!grayscale)
 	{
-		tjs_uint8 *line1 = (tjs_uint8 *)scanlinecallback(callbackdata, 1);
-		if (line1 != NULL)
+		auto first = static_cast<uint8_t *>(scanlinecallback(callbackdata, 0));
+		if (!first) return;
+		std::ptrdiff_t pitch = static_cast<std::ptrdiff_t>(rowbytes);
+		if (height > 1)
 		{
-			pitch = line1 - line0;
+			auto next = static_cast<uint8_t *>(scanlinecallback(callbackdata, 1));
+			if (!next) return;
+			pitch = next - first;
+		}
+		if (pitch >= -INT_MAX && pitch <= INT_MAX && pitch != 0)
+		{
+			const size_t step = static_cast<size_t>(pitch < 0 ? -pitch : pitch);
+			if (step >= rowbytes && size_t(height - 1) <= (SIZE_MAX - rowbytes) / step)
+			{
+				output = first;
+				stride = static_cast<int>(pitch);
+				capacity = step * size_t(height - 1) + rowbytes;
+			}
 		}
 	}
 
-	outbuf = NULL;
-	outbufpitch = 0;
-	if (0 == pitch || glmNormal != mode)
+	// A null output lets libwebp own the temporary buffer until WebPIDelete.
+	std::unique_ptr<WebPIDecoder, decltype(&WebPIDelete)> decoder(
+		WebPINewRGB(colorspace, output, capacity, stride), WebPIDelete);
+	if (!decoder)
 	{
-		// we need a temparary buffer
-	}
-	else if (pitch < 0)
-	{
-		outbuf = (tjs_uint8 *)scanlinecallback(callbackdata, height - 1);
-		outbufpitch = pitch;
-	}
-	else if (pitch > 0)
-	{
-		outbuf = line0;
-		outbufpitch = pitch;
-	}
-	if (pitch < 0)
-	{
-		// negative, needs flip
-		config.options.flip = 1;
-		pitch = -pitch;
-		outbufpitch = -outbufpitch;
-	}
-	if (NULL == outbuf)
-	{
-		// allocate the temporary buffer
-		config.options.flip = 0;
-		outbufpitch = width * sizeof(tjs_uint32);
-		outbuf = (tjs_uint8 *)malloc(outbufpitch * height);
-
-		if (!outbuf)
-		{
-			error = TJS_W("Could not allocate temporary buffer");
-			goto finish;
-		}
-	}
-	memset(outbuf, 0, outbufpitch * height);
-
-	{
-		config.output.colorspace = MODE_BGRA;
-		config.output.u.RGBA.rgba = (uint8_t *)outbuf;
-		config.output.u.RGBA.stride = outbufpitch;
-		config.output.u.RGBA.size = outbufpitch * height;
-		config.output.is_external_memory = 1;
-	}
-
-	idec = WebPIDecode(NULL, 0, &config);
-	if (NULL == idec)
-	{
-		WebPFreeDecBuffer(&(config.output));
-		error = TJS_W("Could not allocate decoder");
-		goto finish;
-	}
-	input = (tjs_uint8 *)malloc(WEBP_IDECODE_BUFFER_SZ);
-	if (NULL == input)
-	{
-		WebPIDelete(idec);
-		WebPFreeDecBuffer(&(config.output));
-		error = TJS_W("Could not allocate decode buffer");
-		goto finish;
+		TVPThrowExceptionMessage(TJS_W("Could not allocate WebP decoder"));
+		return;
 	}
 	// The header probe may already contain a complete tiny image.
-	status = WebPIAppend(idec, headerdata.data(), headerdata.size());
+	VP8StatusCode status = WebPIAppend(decoder.get(), headerdata.data(), headerdata.size());
+	uint8_t input[WEBP_IDECODE_BUFFER_SZ];
 	while (status == VP8_STATUS_SUSPENDED)
 	{
-		read = 0;
+		ULONG read = 0;
 		if (FAILED(src->Read(input, WEBP_IDECODE_BUFFER_SZ, &read)))
 		{
 			error = TJS_W("Error reading file");
@@ -156,7 +118,7 @@ void TVPLoadWEBP(void *formatdata, void *callbackdata, tTVPGraphicSizeCallback s
 			error = TJS_W("Not enough data in file");
 			break;
 		}
-		status = WebPIAppend(idec, input, read);
+		status = WebPIAppend(decoder.get(), input, read);
 	}
 	if (error == NULL && status != VP8_STATUS_OK)
 	{
@@ -185,53 +147,32 @@ void TVPLoadWEBP(void *formatdata, void *callbackdata, tTVPGraphicSizeCallback s
 				break;
 		}
 	}
-	free(input);
-	WebPIDelete(idec);
-
-	if (0 == pitch || glmNormal != mode)
-	{
-		// Copy from the temporary buffer line by line
-		for (int y = 0; y < height; y += 1)
-		{
-			void *scanline = scanlinecallback(callbackdata, y);
-			if (NULL == scanline)
-			{
-				break;
-			}
-			if (sizeof(tjs_uint32) == size_pixel)
-			{
-				memcpy(scanline, (const void *)&outbuf[y * outbufpitch], width * size_pixel);
-			}
-			else if (sizeof(tjs_uint8) == size_pixel)
-			{
-				TVPBLConvert32BitTo8Bit((tjs_uint8 *)scanline, (const tjs_uint32 *)(tjs_uint8 *)&outbuf[y * outbufpitch], width * size_pixel);
-			}
-			scanlinecallback(callbackdata, -1);
-		}
-		free(outbuf);
-	}
-#if 1
-	else
-	{
-		// Do any image processing as needed
-		for (int y = 0; y < height; y += 1)
-		{
-			void *scanline = scanlinecallback(callbackdata, y);
-			if (NULL == scanline)
-			{
-				break;
-			}
-			scanlinecallback(callbackdata, -1);
-		}
-	}
-#endif
-	WebPFreeDecBuffer(&(config.output));
-
-finish:
-	if (NULL != error)
+	if (error)
 	{
 		TVPThrowExceptionMessage(TJS_W("krglhwebp decode error: %1"), error);
 		return;
+	}
+
+	const uint8_t *pixels = WebPIDecGetRGB(decoder.get(), nullptr, nullptr, nullptr, &stride);
+	if (!pixels)
+	{
+		TVPThrowExceptionMessage(TJS_W("Missing WebP output buffer"));
+		return;
+	}
+	for (int y = 0; y < height; ++y)
+	{
+		void *scanline = scanlinecallback(callbackdata, y);
+		if (!scanline) break;
+		if (!output)
+		{
+			const uint8_t *row = pixels + std::ptrdiff_t(y) * stride;
+			if (grayscale)
+				TVPBLConvert32BitTo8Bit(static_cast<tjs_uint8 *>(scanline),
+					reinterpret_cast<const tjs_uint32 *>(row), width);
+			else
+				memcpy(scanline, row, rowbytes);
+		}
+		scanlinecallback(callbackdata, -1);
 	}
 }
 
@@ -266,7 +207,7 @@ void TVPLoadHeaderWEBP(void *formatdata, IStream *src, iTJSDispatch2 **dic)
 	(*dic)->PropSet(TJS_MEMBERENSURE, TJS_W("format"), 0, &val, (*dic));
 }
 
-bool TVPAcceptSaveAsWebP(void *formatdata, const ttstr &type, class iTJSDispatch2 **dic)
+bool TVPAcceptSaveAsWebP(void *formatdata, const ttstr &type, iTJSDispatch2 **dic)
 {
 	if (type.StartsWith(TJS_W("webp")) || (type == TJS_W(".webp")))
 		return true;
@@ -275,9 +216,11 @@ bool TVPAcceptSaveAsWebP(void *formatdata, const ttstr &type, class iTJSDispatch
 
 static int WebPIStreamWrite(const uint8_t *data, size_t data_size, const WebPPicture *pic)
 {
+	if (data_size > ULONG_MAX) return 0;
 	ULONG bytes_written = 0;
-	((IStream *)(pic->custom_ptr))->Write(data, data_size, &bytes_written);
-	return bytes_written == data_size;
+	auto stream = static_cast<IStream *>(pic->custom_ptr);
+	return SUCCEEDED(stream->Write(data, static_cast<ULONG>(data_size), &bytes_written))
+		&& bytes_written == data_size;
 }
 
 #define WEBP_OPTION(parameter, casttype, access_method) \
@@ -288,17 +231,10 @@ static int WebPIStreamWrite(const uint8_t *data, size_t data_size, const WebPPic
 
 void TVPSaveAsWebP(void *formatdata, void *callbackdata, IStream *dst, const ttstr &mode, tjs_uint width, tjs_uint height, tTVPGraphicSaveScanLineCallback scanlinecallback, iTJSDispatch2 *meta)
 {
-	if (height == 0 || width == 0)
+	if (!width || !height || width > WEBP_MAX_DIMENSION || height > WEBP_MAX_DIMENSION)
 	{
-		TVPThrowExceptionMessage(TJS_W("Height or width is zero"));
+		TVPThrowExceptionMessage(TJS_W("Invalid WebP image dimensions"));
 		return;
-	}
-	int stride = width * sizeof(tjs_uint32);
-	int datasize = stride * height;
-	std::unique_ptr<uint8_t[]> data(new uint8_t[datasize]);
-	for (tjs_uint y = 0; y < height; y += 1)
-	{
-		memcpy(&(data[y * stride]), scanlinecallback(callbackdata, y), stride);
 	}
 	WebPConfig config;
 	if (!WebPConfigPreset(&config, WEBP_PRESET_DRAWING, 100))
@@ -306,19 +242,20 @@ void TVPSaveAsWebP(void *formatdata, void *callbackdata, IStream *dst, const tts
 		TVPThrowExceptionMessage(TJS_W("Unable to set WebP config preset"));
 		return;
 	}
+	if (meta)
 	{
 		// Set properties using EnumCallback
 		struct MetaDictionaryEnumCallback : public tTJSDispatch
 		{
 			WebPConfig *opt_;
 			MetaDictionaryEnumCallback(WebPConfig *opt) : opt_(opt) {}
-			tjs_error TJS_INTF_METHOD FuncCall(tjs_uint32 flag, const tjs_char *membername, tjs_uint32 *hint, tTJSVariant *result, tjs_int numparams, tTJSVariant **param, iTJSDispatch2 *objthis)
+			tjs_error TJS_INTF_METHOD FuncCall(tjs_uint32 flag, const tjs_char *membername, tjs_uint32 *hint, tTJSVariant *result, tjs_int numparams, tTJSVariant **param, iTJSDispatch2 *objthis) override
 			{ // called from tTJSCustomObject::EnumMembers
 				if (numparams < 3)
 				{
 					return TJS_E_BADPARAMCOUNT;
 				}
-				tjs_uint32 flags = (tjs_int)*param[1];
+				const tjs_int flags = static_cast<tjs_int>(*param[1]);
 				if (flags & TJS_HIDDENMEMBER)
 				{
 					if (result)
@@ -366,13 +303,35 @@ void TVPSaveAsWebP(void *formatdata, void *callbackdata, IStream *dst, const tts
 				}
 				return TJS_S_OK;
 			}
-		} callback(&config);
-		tTJSVariantClosure clo(&callback, NULL);
-		meta->EnumMembers(TJS_IGNOREPROP, &clo, meta);
+		};
+		// The stub balances its plugin reference count in Release().
+		auto release = [](tTJSDispatch *obj) { obj->Release(); };
+		std::unique_ptr<tTJSDispatch, decltype(release)> callback(
+			new MetaDictionaryEnumCallback(&config), release);
+		tTJSVariantClosure clo(callback.get(), nullptr);
+		if (TJS_FAILED(meta->EnumMembers(TJS_IGNOREPROP, &clo, meta)))
+		{
+			TVPThrowExceptionMessage(TJS_W("Could not read WebP options"));
+			return;
+		}
 	}
 	if (!WebPValidateConfig(&config))
 	{
 		TVPThrowExceptionMessage(TJS_W("WebP encoding config is invalid"));
+		return;
+	}
+
+	const size_t stride = size_t(width) * sizeof(tjs_uint32);
+	std::unique_ptr<uint8_t[]> data(new uint8_t[stride * height]);
+	for (tjs_uint y = 0; y < height; ++y)
+	{
+		const void *row = scanlinecallback(callbackdata, static_cast<tjs_int>(y));
+		if (!row)
+		{
+			TVPThrowExceptionMessage(TJS_W("Missing WebP input scanline"));
+			return;
+		}
+		memcpy(data.get() + y * stride, row, stride);
 	}
 	WebPPicture pic;
 	if (!WebPPictureInit(&pic))
@@ -380,19 +339,17 @@ void TVPSaveAsWebP(void *formatdata, void *callbackdata, IStream *dst, const tts
 		TVPThrowExceptionMessage(TJS_W("Could not initialize WebP picture"));
 		return;
 	}
-	pic.width = width;
-	pic.height = height;
-	if (!WebPPictureAlloc(&pic))
-	{
-		TVPThrowExceptionMessage(TJS_W("Could not allocate WebP picture"));
-		return;
-	}
-	if (!WebPPictureImportBGRA(&pic, data.get(), stride))
+	pic.width = static_cast<int>(width);
+	pic.height = static_cast<int>(height);
+	// Keep lossless pixels in ARGB instead of converting through YUV420.
+	pic.use_argb = config.lossless;
+	if (!WebPPictureImportBGRA(&pic, data.get(), static_cast<int>(stride)))
 	{
 		WebPPictureFree(&pic);
 		TVPThrowExceptionMessage(TJS_W("Could not import image to WebP picture"));
 		return;
 	}
+	data.reset();
 	pic.writer = WebPIStreamWrite;
 	pic.custom_ptr = (void *)dst;
 	int ok = WebPEncode(&config, &pic);
@@ -411,7 +368,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 static tjs_int GlobalRefCountAtInit = 0;
 EXPORT(HRESULT) V2Link(iTVPFunctionExporter *exporter)
 {
-	TVPInitImportStub(exporter);
+	if (!exporter || !TVPInitImportStub(exporter))
+		return E_FAIL;
 
 	TVPRegisterGraphicLoadingHandler(ttstr(TJS_W(".webp")), TVPLoadWEBP, TVPLoadHeaderWEBP, TVPSaveAsWebP, TVPAcceptSaveAsWebP, NULL);
 
@@ -423,8 +381,8 @@ EXPORT(HRESULT) V2Unlink()
 {
 	if (TVPPluginGlobalRefCount > GlobalRefCountAtInit)
 		return E_FAIL;
-	
-	TVPRegisterGraphicLoadingHandler(ttstr(TJS_W(".webp")), TVPLoadWEBP, TVPLoadHeaderWEBP, TVPSaveAsWebP, TVPAcceptSaveAsWebP, NULL);
+
+	TVPUnregisterGraphicLoadingHandler(ttstr(TJS_W(".webp")), TVPLoadWEBP, TVPLoadHeaderWEBP, TVPSaveAsWebP, TVPAcceptSaveAsWebP, NULL);
 
 	TVPUninitImportStub();
 	return S_OK;

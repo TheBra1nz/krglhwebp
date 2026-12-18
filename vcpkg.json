@@ -1,0 +1,8 @@
+{
+  "name": "krglhwebp",
+  "version-string": "1.0",
+  "builtin-baseline": "ceaa2404d370c7a40fcfb11d747a71c9fd1df044",
+  "dependencies": [
+    "libwebp"
+  ]
+}
