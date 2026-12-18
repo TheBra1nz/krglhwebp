@@ -17,7 +17,12 @@
 
 #include "tp_stub.h"
 
+// CMake exports the plain entry point names via the .def file, including on Win32.
+#ifdef KRGLHWEBP_USE_DEF
+#define EXPORT(hr) extern "C" hr __stdcall
+#else
 #define EXPORT(hr) extern "C" __declspec(dllexport) hr __stdcall
+#endif
 
 // Initial probe size, not a minimum file size: lossless WebP can be smaller.
 static const tjs_int WEBP_HEADER_PROBE_SIZE = 30;

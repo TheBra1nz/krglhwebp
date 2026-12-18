@@ -3,16 +3,23 @@ WebP plugin for Kirikiri
 
 This plugin lets Kirikiri Z read and write WebP images.
 
-Windows x64
------------
+Windows x86 and x64
+-------------------
 
-Use this build with the ``x64-windows-win`` preset of ``krkrz_dev``. Its WIN
-plugin interface uses ``IStream``. The SDL and LIB variants use a different
-graphics interface.
+Choose the DLL that matches the engine executable. Both builds include
+libwebp and use the WIN graphics interface with ``IStream``. The SDL and
+LIB variants use a different interface.
 
-1. Put ``krglhwebp.dll`` in the ``plugin64`` directory beside ``krkrz64.exe``.
+===================  ===============  ==========================
+Engine preset        Executable       DLL relative to executable
+===================  ===============  ==========================
+``x86-windows-win``  ``krkrz.exe``    ``plugin/krglhwebp.dll``
+``x64-windows-win``  ``krkrz64.exe``  ``plugin64/krglhwebp.dll``
+===================  ===============  ==========================
+
+1. If installing manually, copy the DLL to the matching directory above.
    Check the executable directory and ``system`` for an older copy with the same
-   name, as those locations take precedence. The DLL includes libwebp.
+   name, as those locations take precedence.
 2. Load it before using WebP images in your startup script::
 
        Plugins.link("krglhwebp.dll");
@@ -35,30 +42,46 @@ Use Visual Studio 2022 with Desktop development with C++, CMake 3.20 or
 newer, Git and a bootstrapped vcpkg checkout. Set ``VCPKG_ROOT`` to that
 checkout. Run these commands from this repository::
 
+    cmake --preset x86-windows-win
+    cmake --build --preset x86-windows-win
+    cmake --install build/x86-windows-win --config Release --prefix dist
+
     cmake --preset x64-windows-win
     cmake --build --preset x64-windows-win
     cmake --install build/x64-windows-win --config Release --prefix dist
 
-The output is ``dist/plugin64/krglhwebp.dll``. This build uses the static
-vcpkg triplet and fetches the ``wamsoft/tp_stub`` revision pinned by
+Either block can be run independently. Both install under ``dist`` using
+the directories above. Each uses its matching static vcpkg triplet
+and fetches the ``wamsoft/tp_stub`` revision pinned by
 ``TheBra1nz/krkrz_dev`` at ``688c559``. To use your own engine checkout,
 add ``-DTPSTUB_DIR=C:/path/to/krkrz_dev/src/plugins/tp_stub`` to the
 configure command. The CMake build does not need the legacy submodules.
 
+To test a DLL, add ``-DBUILD_TESTING=ON`` when configuring, build, then run
+``ctest --test-dir build/x86-windows-win -C Release --output-on-failure``
+(substitute ``x64-windows-win`` for 64-bit). The test loads the DLL, registers
+its image handlers, decodes the transparent fixture and unlinks the plugin.
+
 Build with krkrz_dev
 --------------------
 
-Place this repository under ``src/plugins/krglhwebp``. From the root of
-``krkrz_dev`` in an x64 Visual Studio developer shell, run::
+In a ``krkrz_dev`` checkout that lists ``src/plugins/krglhwebp`` in
+``.gitmodules``, both WIN presets build the DLL by default. From the engine
+root in the matching Visual Studio developer shell, run the following
+for x86 or replace ``x86`` with ``x64`` for 64-bit::
 
-    cmake --preset x64-windows-win -DTVP_PLUGINS=krglhwebp
-    cmake --build build/x64-windows-win --config Release --target krglhwebp
+    git submodule update --init --recursive
+    cmake --preset x86-windows-win
+    cmake --build --preset x86-windows-win --config Release
+    cmake --install build/x86-windows-win --config Release --prefix bin
 
-This adds to the engine's default plugins. If you already set
-``TVP_PLUGINS``, append ``krglhwebp`` to that semicolon-separated list.
-The engine merges the vcpkg manifest, uses its own ``tp_stub`` and installs
-the DLL into ``plugin64`` during the normal engine installation. Keep this
-plugin out of ``TVP_PLUGINS_STATIC``.
+The engine merges the vcpkg manifest and uses its own ``tp_stub``. To rebuild
+just the DLL, add ``--target krglhwebp`` to the build command.
+
+For older checkouts without the submodule, put this repository under
+``src/plugins/krglhwebp`` and append ``krglhwebp`` to ``TVP_PLUGINS`` at
+configure time (for example, ``-DTVP_PLUGINS=krglhwebp``). Keep this DLL
+out of ``TVP_PLUGINS_STATIC``.
 
 Legacy Makefile
 ---------------

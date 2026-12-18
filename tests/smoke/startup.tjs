@@ -1,4 +1,4 @@
-// Open this folder as a project with the x64-windows-win executable.
+// Open this folder as a project with the x86-windows-win or x64-windows-win executable.
 function checkWebP(condition, message) {
     if (!condition) throw new Exception("krglhwebp check failed: " + message);
 }
@@ -39,5 +39,5 @@ Plugins.link(pluginName);
 var reloaded = Bitmap.loadHeader(name);
 checkWebP(reloaded.width == 2 && reloaded.height == 2, "relink");
 checkWebP(Plugins.unlink(pluginName), "final unlink");
-System.inform("krglhwebp x64 checks passed.");
+System.inform("krglhwebp checks passed.");
 System.exit(0);

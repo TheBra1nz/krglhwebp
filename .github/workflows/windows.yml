@@ -1,0 +1,59 @@
+name: Kirikiri Z Windows
+
+on:
+  push:
+    paths:
+      - .github/workflows/windows.yml
+      - CMakeLists.txt
+      - CMakePresets.json
+      - dllmain.cpp
+      - krglhwebp.def
+      - vcpkg.json
+      - tests/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            plugin_dir: plugin
+          - arch: x64
+            plugin_dir: plugin64
+    env:
+      PRESET: ${{ matrix.arch }}-windows-win
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: pwsh
+        run: |
+          if ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT }
+          cmake --preset $env:PRESET -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build --preset $env:PRESET
+      - name: Install
+        shell: pwsh
+        run: |
+          cmake --install build/$env:PRESET --config Release --prefix dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -Type Directory dist/tests
+          Copy-Item -Recurse tests/smoke dist/tests
+          Copy-Item LICENSE,README.rst dist
+          Copy-Item build/$env:PRESET/vcpkg_installed/${{ matrix.arch }}-windows-static/share/libwebp/copyright dist/libwebp-LICENSE.txt
+      - name: Load the installed DLL, decode a WebP and unlink
+        shell: pwsh
+        run: |
+          $dll = (Resolve-Path dist/${{ matrix.plugin_dir }}/krglhwebp.dll).Path
+          & "build/$env:PRESET/Release/check_plugin.exe" $dll dist/tests/smoke/transparent.webp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: krglhwebp-${{ matrix.arch }}-windows-win
+          path: dist
+          if-no-files-found: error
