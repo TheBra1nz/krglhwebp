@@ -1,0 +1,6 @@
+{
+  "entries": [
+    { "name": "krglhwebp", "group": "plugin:krglhwebp", "license": "MIT", "file": "../LICENSE" },
+    { "name": "libwebp", "group": "plugin:krglhwebp", "license": "BSD-3-Clause", "file": "texts/libwebp.txt" }
+  ]
+}

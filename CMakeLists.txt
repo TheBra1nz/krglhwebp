@@ -6,9 +6,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
-   NOT KRKRZ_VARIANT STREQUAL "WIN" OR TVP_STATIC_PLUGIN)
-    message(FATAL_ERROR "Build krglhwebp as a dynamic plugin with x64-windows-win")
+if(NOT WIN32 OR NOT KRKRZ_VARIANT STREQUAL "WIN" OR TVP_STATIC_PLUGIN)
+    message(FATAL_ERROR "Build krglhwebp as a dynamic plugin with x86-windows-win or x64-windows-win")
 endif()
 
 if(NOT TPSTUB_DIR)
@@ -25,12 +24,28 @@ set(TPSTUB_DIR "${TPSTUB_DIR}" CACHE PATH "Kirikiri Z plugin stub")
 include("${TPSTUB_DIR}/krkrz.cmake")
 find_package(WebP CONFIG REQUIRED)
 krkrz_plugin(krglhwebp
-    SOURCES dllmain.cpp
-    DEFINITIONS KRGLHWEBP_HAS_RGBA
+    SOURCES dllmain.cpp krglhwebp.def
+    DEFINITIONS KRGLHWEBP_HAS_RGBA KRGLHWEBP_USE_DEF
     LIBRARIES WebP::webp)
 target_compile_features(krglhwebp PRIVATE cxx_std_17)
 set_target_properties(krglhwebp PROPERTIES PREFIX "")
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    install(TARGETS krglhwebp RUNTIME DESTINATION plugin64)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(plugin_dir plugin64)
+    else()
+        set(plugin_dir plugin)
+    endif()
+    install(TARGETS krglhwebp RUNTIME DESTINATION ${plugin_dir})
+
+    if(BUILD_TESTING)
+        enable_testing()
+        # MSVC emits references to import slots from the inline tp_stub.h helpers.
+        add_executable(check_plugin tests/check_plugin.cpp "${TPSTUB_DIR}/tp_stub.cpp")
+        target_compile_features(check_plugin PRIVATE cxx_std_17)
+        target_include_directories(check_plugin PRIVATE "${TPSTUB_DIR}")
+        target_link_libraries(check_plugin PRIVATE shlwapi)
+        add_test(NAME load_webp COMMAND check_plugin "$<TARGET_FILE:krglhwebp>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/smoke/transparent.webp")
+    endif()
 endif()
